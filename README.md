@@ -19,7 +19,7 @@ A floating macOS panel that shows every running Claude Code session at once, acr
 
 - Name agents `PROJECT/agent` with `/rename` (e.g. `JIN/BYM`) to group them.
 - Click a row to jump to that agent (Orca tab, then Herdr workspace and tab).
-- ⌘⌥A shows or hides the panel; ⌘⌥1…9 jumps to agent 1…9.
+- ⌘⌥A shows or hides the panel; ⌘⌥1…9 jumps to agent 1…9; ⌘⌥S opens switch mode (type any number, Enter; ↑↓; Esc).
 - Drag rows or project headers to reorder; drag the top bar to move the panel.
 - Right-click a row to hide it from the list or show it again.
 - Bottom bar: status legend, background transparency, font size, `?` manual.

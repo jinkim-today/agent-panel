@@ -129,6 +129,10 @@ final class Store: ObservableObject {
     private var dragStarted = Date()
     func dragStartedNow() { dragStarted = Date() }
     @Published var showManual = false
+    // Switch mode (⌘⌥S): type a number, Enter jumps. selection is an index into `ordered`.
+    @Published var picking = false
+    @Published var typed = ""
+    @Published var selection = 0
     @Published var folded = Set(UserDefaults.standard.stringArray(forKey: "folded") ?? [])
 
     @Published var draggingGroup: String?
@@ -285,6 +289,8 @@ struct Row: View {
             }
         }
         .opacity(store.dragging?.id == s.id ? 0.4 : 1)
+        .background(store.picking && store.number(s) == store.selection + 1
+                    ? RoundedRectangle(cornerRadius: 6).fill(Color.accentColor.opacity(0.35)) : nil)
         .contentShape(Rectangle())
         .onTapGesture { jump(s); store.reload() }
         .onDrag {
@@ -323,6 +329,8 @@ Right-click the background: Quit
 Keyboard
 ⌘⌥A   show / hide the panel
 ⌘⌥1…9   open agent number 1…9
+⌘⌥S   switch mode: type any number (10, 12…), Enter
+      ↑↓ to pick, Backspace to fix, Esc to cancel
 
 Bottom bar
 ◐ slider   background transparency
@@ -358,6 +366,11 @@ struct PanelView: View {
             }
             .frame(height: 14)
             .help("Drag here to move the panel")
+            if store.picking {
+                Text("Switch to: \(store.typed.isEmpty ? "_" : store.typed)   Enter go · ↑↓ · Esc cancel")
+                    .font(.system(size: f - 1, weight: .semibold))
+                    .frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 12)
+            }
             ScrollView {
                 if store.showManual {
                     Text(manual).font(.system(size: f - 1)).textSelection(.enabled)
@@ -438,9 +451,11 @@ func registerHotkeys() {
     let mods = UInt32(cmdKey | optionKey)
     let sig = OSType(0x4147_5054) // "AGPT"
     var ref: EventHotKeyRef?
-    // id 0 = toggle (A), ids 1…9 = number keys.
+    // id 0 = toggle (A), ids 1…9 = number keys, id 10 = switch mode (S).
     let st = RegisterEventHotKey(UInt32(kVK_ANSI_A), mods, EventHotKeyID(signature: sig, id: 0), GetApplicationEventTarget(), 0, &ref)
     log("register A status=\(st)")
+    let stS = RegisterEventHotKey(UInt32(kVK_ANSI_S), mods, EventHotKeyID(signature: sig, id: 10), GetApplicationEventTarget(), 0, &ref)
+    log("register S status=\(stS)")
     let digits = [kVK_ANSI_1, kVK_ANSI_2, kVK_ANSI_3, kVK_ANSI_4, kVK_ANSI_5,
                   kVK_ANSI_6, kVK_ANSI_7, kVK_ANSI_8, kVK_ANSI_9]
     for (i, key) in digits.enumerated() {
@@ -450,13 +465,20 @@ func registerHotkeys() {
     }
 }
 
+// A non-activating panel normally refuses keyboard focus; switch mode needs it.
+final class KeyPanel: NSPanel {
+    override var canBecomeKey: Bool { true }
+}
+
 final class AppDelegate: NSObject, NSApplicationDelegate {
-    var panel: NSPanel!
+    var panel: KeyPanel!
+    var previousApp: NSRunningApplication?
+    var keyMonitor: Any?
     let store = Store()
     var opacitySub: AnyCancellable?
 
     func applicationDidFinishLaunching(_ note: Notification) {
-        panel = NSPanel(contentRect: NSRect(x: 0, y: 0, width: 340, height: 300),
+        panel = KeyPanel(contentRect: NSRect(x: 0, y: 0, width: 340, height: 300),
                         styleMask: [.nonactivatingPanel, .fullSizeContentView, .borderless, .resizable],
                         backing: .buffered, defer: false)
         panel.level = .floating
@@ -512,6 +534,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 if self.panel.isVisible { self.panel.orderOut(nil) } else { self.panel.orderFrontRegardless() }
                 return
             }
+            if id == 10 { self.startPick(); return }
             self.store.reload()
             let i = Int(id) - 1
             let list = self.store.ordered
@@ -519,6 +542,51 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             if i < list.count { jump(list[i]) }
         }
         registerHotkeys()
+    }
+
+    func startPick() {
+        store.reload()
+        previousApp = NSWorkspace.shared.frontmostApplication
+        store.typed = ""
+        store.selection = 0
+        store.picking = true
+        panel.orderFrontRegardless()
+        NSApp.activate(ignoringOtherApps: true)
+        panel.makeKey()
+        if keyMonitor == nil {
+            keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] e in
+                guard let self, self.store.picking else { return e }
+                self.handlePickKey(e)
+                return nil
+            }
+        }
+    }
+
+    func endPick(restoreFocus: Bool) {
+        store.picking = false
+        store.typed = ""
+        if restoreFocus { previousApp?.activate() }
+    }
+
+    func handlePickKey(_ e: NSEvent) {
+        let list = store.ordered
+        switch e.keyCode {
+        case 53: endPick(restoreFocus: true) // Esc
+        case 36, 76: // Return, keypad Enter
+            let i = store.selection
+            endPick(restoreFocus: false)
+            log("switch index=\(i) of \(list.count)")
+            if i < list.count { jump(list[i]) }
+        case 125: store.selection = min(store.selection + 1, max(list.count - 1, 0)); store.typed = "" // ↓
+        case 126: store.selection = max(store.selection - 1, 0); store.typed = "" // ↑
+        case 51: // Backspace
+            store.typed = String(store.typed.dropLast())
+            if let n = Int(store.typed), n >= 1, n <= list.count { store.selection = n - 1 }
+        default:
+            guard let c = e.charactersIgnoringModifiers, c.count == 1, c.first!.isNumber else { return }
+            let t = store.typed + c
+            if let n = Int(t), n >= 1, n <= list.count { store.typed = t; store.selection = n - 1 }
+        }
     }
 }
 
